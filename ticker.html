@@ -1,0 +1,572 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Ticker</title>
+<style>
+*{box-sizing:border-box}
+body{color-scheme:dark;background:#09121b;color:#eff6fa;margin:0 auto;padding:18px 20px 28px;max-width:640px;font:15px/1.4 system-ui}
+header,section,nav,footer,label{display:flex;align-items:center;gap:12px;justify-content:space-between}
+button,select,input{font:inherit;font-weight:600;min-height:44px;color:inherit;border:0;border-radius:15px;background:#192b39;padding:10px 15px}
+button:active{opacity:.7}
+button:disabled{opacity:.45}
+h1,h2,p{margin:0}
+h1{font-size:28px}
+small,footer,#company,#base,#point{color:#a9bdce;font-size:13px}
+#company{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#status{margin-top:20px;font-size:14px}
+#price{font-size:clamp(30px,12vw,56px);font-weight:650;letter-spacing:-.04em}
+#move{font-size:21px;font-weight:600}
+#point{margin-top:16px}
+#move,#point,#base{white-space:pre-wrap}
+#chart{width:100%;height:152px;display:block;touch-action:pan-y}
+nav{margin-bottom:12px;gap:4px}
+nav button{flex:1;padding:4px;min-height:38px;background:transparent;color:#bcd0de}
+nav .current,.primary{background:#78edc6;color:#071c18}
+#sample{width:102px;height:102px;border-radius:24px}
+#custom{margin:22px 0 14px;justify-content:flex-start;gap:16px}
+#custom div{flex:1;display:grid;gap:10px}
+.primary{width:100%;font-size:17px;margin-bottom:10px;min-height:50px}
+#message{color:#ffb48b}
+dialog{width:min(92vw,400px);padding:18px;border:1px solid #2c4357;background:#0c1a26;border-radius:22px}
+dialog::backdrop{background:#000a}
+label{min-height:48px;border-bottom:1px solid #1d3040}
+input[type=checkbox]{accent-color:#78edc6;width:22px}
+input[type=search]{min-width:0;flex:1}
+#choices{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+h2{font-size:18px}
+dialog header{margin-bottom:10px}
+[hidden]{display:none}
+</style>
+<header><h1 id="symbol"></h1><button onclick="symbols()">Symbols</button></header>
+<div id="company"></div>
+<div id="status"></div>
+<section><b id="price">—</b><button id="refresh" onclick="load(true)">Refresh</button></section>
+<div id="move"></div>
+<div id="base"></div>
+<div id="point"></div>
+<canvas id="chart" tabindex="0" aria-label="Price history"></canvas>
+<nav id="ranges"></nav>
+<footer id="source"></footer>
+<section id="custom">
+  <canvas id="sample" width="256" height="256" onclick="$('settings').showModal()"></canvas>
+  <div><button onclick="$('settings').showModal()">Customize</button>
+  <select id="rate" aria-label="All widgets">
+    <option value="5">Every 5 minutes</option><option value="10">Every 10 minutes</option>
+    <option value="15">Every 15 minutes</option><option value="30">Every 30 minutes</option>
+    <option value="60">Every hour</option><option value="0">Manual refresh</option>
+  </select></div>
+</section>
+<p id="message" role="status"></p>
+<button class="primary" id="save" onclick="place(true)">Save widget</button>
+<button class="primary" id="add" onclick="place(false)">Add widget</button>
+<small>Tap price for details, change for % or $, and the bottom line to refresh.</small>
+<dialog id="search">
+  <form onsubmit="choose($('query').value);return false">
+    <section><input id="query" type="search" placeholder="US symbol" autocapitalize="characters" required>
+      <button>Look up</button></section>
+    <div id="choices"></div>
+  </form>
+  <button onclick="$('search').close()">Cancel</button>
+</dialog>
+<dialog id="settings">
+  <header><h2>Widget settings</h2><button onclick="$('settings').close()">Done</button></header>
+  <div id="options"></div>
+</dialog>
+<script>
+"use strict"
+const $ = id => document.getElementById(id)
+const put = (id, text) => $(id).textContent = text
+const read = (key, fallback = null) => JSON.parse(phone.read(key) || "null") ?? fallback
+const write = (key, value) => phone.write(key, JSON.stringify(value))
+const widget = id => read("widget."+id)
+const tiles = () => Object.keys(JSON.parse(phone.sizes())).map(widget).filter(Boolean)
+const defaults = s => read("style."+s,{s})
+const symbolOf = s => (s || "").trim().toUpperCase().replace(/^\$/,"")
+const valid = s => /^[A-Z][A-Z0-9]{0,8}([.-][A-Z0-9]{1,3})?$/.test(s)
+const money = n => n.toFixed(n < 1 ? 4 : 2)
+const compact = n => n < .05 ? "<0.1" : (Math.round(n*10)/10).toFixed(1)
+const now = () => Math.floor(Date.now()/1000)
+const clock = t => new Date(t*1000).toTimeString().slice(0,5)
+const stamp = t => new Date(t*1000).toLocaleDateString("en-US",{month:"short",day:"numeric"})+"  "+clock(t)
+const ny = new Intl.DateTimeFormat("sv-SE",{timeZone:"America/New_York",dateStyle:"short",timeStyle:"short"})
+const holidays = new Set([
+        "2026-01-01","2026-01-19","2026-02-16","2026-04-03","2026-05-25","2026-06-19",
+        "2026-07-03","2026-09-07","2026-11-26","2026-12-25","2027-01-01","2027-01-18",
+        "2027-02-15","2027-03-26","2027-05-31","2027-06-18","2027-07-05","2027-09-06",
+        "2027-11-25","2027-12-24","2028-01-17","2028-02-21","2028-04-14","2028-05-29",
+        "2028-06-19","2028-07-04","2028-09-04","2028-11-23","2028-12-25"])
+const early = new Set(["2026-11-27","2026-12-24","2027-11-26","2028-07-03","2028-11-24"])
+function session(t) {
+  const [date,time] = ny.format(t*1000).split(" ")
+  const day = new Date(Date.parse(date)+(time >= "20:00" ? 86400000 : 0))
+  if ([0,6].includes(day.getUTCDay())) return "Closed"
+  if (holidays.has(day.toISOString().slice(0,10))) return "Market holiday"
+  if (time < "04:00" || time >= "20:00") return "Overnight"
+  if (time < "09:30") return "Pre-market"
+  if (time < (early.has(date) ? "13:00" : "16:00")) return "Regular"
+  return early.has(date) && time >= "17:00" ? "Closed" : "Post-market"
+}
+const colors = {"Pre-market":"#ffc568",Overnight:"#cda6ff",Regular:"#74eab6","Post-market":"#8bc4ff"}
+const extended = phase => !!colors[phase] && phase !== "Regular"
+const pending = new Map()
+let token = 0
+function get(url) {
+  return new Promise(resolve => {
+    pending.set(++token, resolve)
+    phone.get(token, url)
+  })
+}
+function receive(id, result) {
+  pending.get(id)?.(result)
+  pending.delete(id)
+}
+async function json(url) {
+  try { return JSON.parse(await get(url)) } catch { return null }
+}
+function change(value, base, dollars, small = false) {
+  const places = small ? 1 : dollars && Math.min(value,base) < 1 ? 4 : 2
+  const n = (value - base)*(dollars ? 1 : 100/base)
+  const digits = (Math.abs(n)+1e-10).toFixed(places)
+  return (+digits ? n < 0 ? "−" : "+" : "") + (dollars ? "$"+digits : digits+"%")
+}
+
+// One saved quote per symbol. Each widget keeps just its symbol and display choices.
+function normalize(row) {
+  if (!row?.last_time || row.currencyCode !== "USD" || +row.code !== 0) return
+  const amount = x => +String(x).replaceAll(",","")
+  const price = amount(row.last), date = row.last_time, close = price - amount(row.change)
+  const time = Date.parse(date.length === 10 ? date+"T16:00:00Z" : date)/1000
+  if (!(price > 0 && close > 0 && time > 0 && time <= now()+600)) return
+  const ext = row.ExtendedMktQuote
+  const q = {price, close, time, name:row.name, venue:row.exchange, source:"CNBC",
+    delayed:String(row.realTime)==="false", date:date.length===10 ? date : null}
+  const trade = Date.parse(ext?.last_time)/1000
+  if (trade > time && trade <= now()+600 && amount(ext.last)>0 && extended(session(trade))) {
+    q.after = amount(ext.last)
+    q.trade = trade
+  }
+  return q
+}
+
+async function fallback(s) {
+  const url = "https://query1.finance.yahoo.com/v8/finance/chart/"+s+"?interval=5m&range=1d&includePrePost=true"
+  const item = (await json(url))?.chart?.result?.[0], m = item?.meta
+  if (m?.symbol !== s || m.currency !== "USD") return
+  const {regularMarketPrice: price, regularMarketTime:time} = m
+  const close = m.previousClose || m.chartPreviousClose
+  if (!(price>0 && close>0 && time>0 && time<=now()+600)) return
+  const q = {price,close,time,source:"Yahoo Finance",venue:m.fullExchangeName,name:m.shortName,bars:[]}
+  const prices = item.indicators?.quote?.[0]?.close || []
+  for (const [i,t] of (item.timestamp || []).entries()) {
+    if (!(prices[i]>0 && t<=now()+600)) continue
+    q.bars.push([t,prices[i]])
+    if (t>time && extended(session(t))) Object.assign(q,{trade:t,after:prices[i]})
+  }
+  return q
+}
+
+function store(s,q) {
+  const old = read("q"+s)
+  if (q?.date && q.price === old?.price && q.time < (old.trade || old.time)) q = {...old,failed:false}
+  if (!q || old && (q.trade||q.time)<(old.trade||old.time)) {
+    if (old) write("q"+s,{...old,failed:true})
+    return
+  }
+  const latest = q.trade || q.time
+  if (q.bars || old?.price!==q.price || old?.after!==q.after || (old?.trade||old?.time)!==latest) {
+    const points = new Map()
+    const rows = read(s+".intraday",[]).concat(q.bars || [])
+    if (!q.date) rows.push([q.time,q.price])
+    if (q.trade) rows.push([q.trade,q.after])
+    for (const [t,p] of rows)
+      if (t>=latest-86400 && t<=latest) points.set(Math.floor(t/60),[t,p])
+    write(s+".intraday",[...points.values()].sort((a,b)=>a[0]-b[0]).slice(-576))
+  }
+  delete q.bars
+  write("q"+s,{...q,checked:now()})
+}
+
+let chain = Promise.resolve()
+function fetchQuotes(names, reuse = 0) {
+  async function work() {
+    const due = [...new Set(names)].filter(s => {
+      const q = read("q"+s)
+      return valid(s) && (!q || q.failed || now()-q.checked>=reuse || session(q.checked)!==session(now()))
+    })
+    for (let i=0; i<due.length; i+=20) {
+      const batch = due.slice(i,i+20)
+      const url = "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols="
+      const reply = await json(url + batch.join("%7C") + "&requestMethod=itv&partnerId=2&fund=1&exthrs=1")
+      const rows = reply?.FormattedQuoteResult?.FormattedQuote || []
+      for (const s of batch) {
+        const row = rows.find(item=>item.symbol===s)
+        store(s,normalize(row) || await fallback(s))
+      }
+    }
+  }
+  chain = chain.then(work,work)
+  return chain
+}
+
+let minutes = read("interval",5)
+$("rate").value = minutes
+$("rate").onchange = () => {
+  minutes = +$("rate").value
+  write("interval",minutes)
+  schedule()
+  render()
+}
+function schedule(job = 0) {
+  const phase = session(now())
+  let wake = 0
+  if (!colors[phase] && minutes) {
+    const watched = tiles()
+    let last = Math.floor(now()/1800)*1800
+    while (!colors[session(last)]) last -= 1800
+    const complete = watched.length && watched.every(t => {
+      const q = read("q"+t.s)
+      return q && !q.failed && q.checked>=last+3600 && ny.format(q.time*1000).slice(0,10)===ny.format(last*1000).slice(0,10)
+    })
+    if (complete) {
+      wake = Math.floor(now()/1800)*1800+1800
+      while (session(wake)===phase) wake+=1800
+    }
+  }
+  phone.schedule(minutes,wake*1000,job)
+}
+
+function snapshot(t) {
+  const q = read("q"+t.s)
+  if (!q) return
+  const phase = session(now()), open = colors[phase]
+  const outside = !t.regular && extended(phase) && q.trade && now()-q.trade<57600
+  const value = outside ? q.after : q.price, base = outside ? q.price : q.close
+  const time = outside ? q.trade : q.time
+  const close = !outside && (phase!=="Regular" || q.date)
+  const saved = q.failed || !q.checked || open && (now()-q.checked>Math.max(3600,120*minutes) || !close && now()-time>3600)
+  const status = !open ? phase : outside ? session(time) : close ? "Regular close" : phase
+  const color = saved ? "#ffc568" : value>base ? "#74eab6" : value<base ? "#ff958c" : "#cbd6e1"
+  const date = !outside && q.date
+  const footer = [!t.noBase && (outside?"R ":"P ")+compact(base), !t.noTime && !date && clock(time)]
+  return {...q,value,base,status,saved,color,outside,stamp:date || stamp(time),
+    move:change(value,base,t.usd,true),label:saved?"SAVED":footer.filter(Boolean).join("   ")}
+}
+
+function series(t, period=0) {
+  if (period) return read(t.s+".history",[]).slice(-period)
+  return read(t.s+".intraday",[]).filter(([time])=>time>=now()-86400 && (!t.regular || session(time)==="Regular"))
+}
+
+function line(ctx, points, color, x,y,w,h, width) {
+  const prices = points.map(row=>row[1])
+  const low = Math.min(...prices), high = Math.max(...prices)
+  ctx.lineWidth = width
+  ctx.lineJoin = "round"
+  ctx.strokeStyle = color
+  ctx.beginPath()
+  prices.forEach((p,i) => ctx.lineTo(x+w*i/(prices.length-1), y+h*(high===low ? .5:(high-p)/(high-low))))
+  ctx.stroke()
+  const gradient = ctx.createLinearGradient(0,y,0,y+h)
+  gradient.addColorStop(0,color+"50")
+  gradient.addColorStop(1,color+"00")
+  ctx.fillStyle = gradient
+  ctx.lineTo(x+w,y+h)
+  ctx.lineTo(x,y+h)
+  ctx.fill()
+}
+
+// The same canvas feeds the Android widget, launcher preview and customization screen.
+const logos = new Map()
+async function draw(canvas,t,q) {
+  const ctx = canvas.getContext("2d"), {width,height} = canvas
+  const wide = width>=1.55*height
+  const w = wide ? Math.min(width*.54,height*1.35) : width
+  const fg = t.light?"#101b25":"#f6fafc", muted = t.light?"#455765":"#b9c9d8"
+  const bg = t.light?"#f5f8fc":"#101b25"
+  ctx.clearRect(0,0,width,height)
+  ctx.fillStyle = bg
+  ctx.beginPath()
+  ctx.roundRect(0,0,width,height,.22*Math.min(w,height))
+  ctx.fill()
+  ctx.textAlign="center"
+  ctx.textBaseline="middle"
+  function text(value,x,y,size,max,color=fg) {
+    ctx.fillStyle=color
+    ctx.font="bold "+Math.round(size*height)+"px sans-serif-condensed, sans-serif"
+    ctx.fillText(value,x,y*height,max)
+  }
+  if (!q) {
+    text(t.s || "+",width/2,.4,.33,width*.75)
+    text("Tap to choose",width/2,.69,.15,width*.78,muted)
+    return
+  }
+  let left=w*.1, right=w*.9
+  const logo = !t.noLogo && phone.read("img"+t.s)
+  if (logo) {
+    if (!logos.has(t.s)) {
+      const img=new Image()
+      img.src="data:image/png;base64,"+logo
+      logos.set(t.s,img)
+    }
+    const img=logos.get(t.s)
+    await img.decode().catch(()=>{})
+    if (img.naturalWidth) {
+      const r=.084*Math.min(w,height)
+      ctx.fillStyle="#fff"
+      ctx.beginPath()
+      ctx.arc(.18*w,.15*height,r,0,2*Math.PI)
+      ctx.fill()
+      ctx.drawImage(img,.18*w-r*.72,.15*height-r*.72,r*1.44,r*1.44)
+      left=w*.31
+    }
+  }
+  if (!t.noStatus || q.saved) {
+    const x=.82*w, y=.15*height, r=.075*Math.min(w,height)
+    ctx.fillStyle=ctx.strokeStyle=colors[q.status] || muted
+    ctx.lineWidth=r*.25
+    ctx.beginPath()
+    if (q.saved || !colors[q.status]) {
+      ctx.arc(x,y,r,0,2*Math.PI)
+      ctx.moveTo(x,y-r*.65)
+      ctx.lineTo(x,y)
+      ctx.lineTo(x+r*.5,y+r*.3)
+      ctx.stroke()
+    } else if (q.status==="Overnight" || q.status==="Regular") {
+      ctx.arc(x,y,r,0,2*Math.PI)
+      ctx.fill()
+      if (q.status==="Overnight") {
+        ctx.beginPath()
+        ctx.arc(x+r*.5,y-r*.3,r*.9,0,2*Math.PI)
+        ctx.fillStyle=bg
+        ctx.fill()
+      }
+    } else {
+      const dir=q.status==="Pre-market"?1:-1
+      ctx.arc(x,y,r,Math.PI,2*Math.PI,dir<0)
+      ctx.fill()
+      ctx.fillRect(x-r,y+dir*.3*r,2*r,dir*.24*r)
+    }
+    right=.71*w
+  }
+  text(t.s,(left+right)/2,.155,.19,right-left)
+  const tint = t.light ? ({"#74eab6":"#036747","#ff958c":"#b31f3f","#ffc568":"#855200"}[q.color]||fg) : q.color
+  text(compact(q.value),.5*w,q.label ? .43:.45,q.label ? .39:.44,.925*w)
+  text(q.move,.5*w,q.label ? .70:.78,q.label ? .23:.27,.87*w,tint)
+  text(q.label,.5*w,.888,.137,.785*w,muted)
+  if (!wide) return
+  const points=series(t), space=width-w, center=w+space/2
+  text(q.status,center,.155,.14,space*.85,muted)
+  if (points.length>1) {
+    line(ctx,points,tint,w+.06*space,height*.28,space*.82,height*.46,height*.015)
+    text("1D",center,.88,.12,space*.7,muted)
+  } else {
+    text(money(q.base),center,.5,.24,space*.83)
+    text(q.outside?"Regular close":"Previous close",center,.75,.13,space*.86,muted)
+  }
+}
+
+const sent = new Map()
+async function publish(force=false) {
+  const sizes=JSON.parse(phone.sizes())
+  for (const id of Object.keys(sizes).map(Number)) {
+    const t=widget(id) || {s:""}, q=t.s && snapshot(t)
+    const [w,h]=sizes[id]
+    const key=JSON.stringify([t,w,h,q?.status,q?.label,q?.move,q?.color,compact(q?.value || 0),phone.read("logo"+t.s),w>h*1.5 && q?.checked])
+    if (!force && key===sent.get(id)) continue
+    const canvas=document.createElement("canvas")
+    canvas.width=Math.min(640,Math.max(128,w*3))
+    canvas.height=Math.min(480,Math.max(128,h*3))
+    await draw(canvas,t,q)
+    if ((widget(id)?.s || "") !== t.s) continue
+    phone.paint(id,canvas.toDataURL().split(",")[1],q ? t.s+" "+q.value+" "+q.status : "Choose a symbol")
+    sent.set(id,key)
+  }
+}
+
+async function check(id,manual) {
+  try {
+    await fetchQuotes(tiles().map(t=>t.s),manual ? 0 : 30)
+    await publish()
+    if (active) render()
+  } finally {
+    schedule(id)
+  }
+}
+
+async function update(action,id,spec) {
+  if (action==="pin" && id>0 && spec) phone.write("widget."+id,spec)
+  if (action==="toggle") {
+    const t=widget(id)
+    if (t) write("widget."+id,{...t,usd:!t.usd})
+  }
+  await publish(true)
+  if (action!=="toggle" && !action?.endsWith("_OPTIONS_CHANGED")) schedule()
+}
+
+let active=false, tile={s:"NVDA"}, editing=0, period=0, version=0, timer
+function pause() {
+  active=false
+  clearTimeout(timer)
+}
+function openQuote(id,config) {
+  active=true
+  editing=id
+  tile=widget(id) || defaults(phone.read("selected") || "NVDA")
+  $("save").hidden=!id
+  $("add").hidden=config
+  put("add", id ? "Add another widget" : "Add widget")
+  load(!!id)
+}
+function symbols() {
+  const choices=new Set([...tiles().map(t=>t.s),tile.s,"NVDA","VT","AAPL","QQQ"])
+  $("choices").replaceChildren()
+  for (const s of choices) {
+    const button=document.createElement("button")
+    button.type="button"
+    button.textContent=s
+    button.onclick=()=>choose(s)
+    $("choices").append(button)
+  }
+  $("query").value=""
+  $("search").showModal()
+}
+function choose(input) {
+  const s=symbolOf(input)
+  if (!valid(s)) return $("query").focus()
+  $("search").close()
+  tile=defaults(s)
+  period=0
+  load(true)
+}
+
+async function load(force) {
+  const token=++version, s=tile.s
+  put("message","")
+  put("refresh","Checking…")
+  render()
+  await fetchQuotes([s],force ? 0 : minutes*60)
+  if (token!==version) return
+  put("refresh","Refresh")
+  const q=snapshot(tile)
+  if (!q) return put("message","No quote for "+s+". Check the symbol or connection.")
+  phone.write("selected",s)
+  render()
+  await publish()
+  if (!tile.noLogo && now()-read("logo"+s,0)>604800) {
+    const png=await get("https://images.financialmodelingprep.com/symbol/"+s+".png")
+    if (png.startsWith("iVBOR") && png.length<524288) {
+      phone.write("img"+s,png)
+      write("logo"+s,now())
+      logos.delete(s)
+      await publish()
+    }
+  }
+  if (now()-read("history"+s,0)>3600) {
+    const fund=/arca|ETF/i.test(q.venue+" "+q.name) || s==="QQQ"
+    for (const type of fund?["e","s"]:["s","e"]) {
+      const data=await json("https://api.stockanalysis.com/api/symbol/"+type+"/"+s+"/history?range=1Y")
+      if (!data?.data?.length) continue
+      const rows=data.data.filter(r=>r.c>0).map(r=>[r.t,r.c]).sort((a,b)=>a[0].localeCompare(b[0]))
+      write(s+".history",rows)
+      write("history"+s,now())
+      break
+    }
+  }
+  if (token===version) render()
+}
+
+function render() {
+  clearTimeout(timer)
+  if (active && minutes) timer=setTimeout(()=>load(false),minutes*60000)
+  const q=snapshot(tile)
+  put("symbol",tile.s)
+  put("company",q?.name || "US equities")
+  put("price",q ? "$"+money(q.value) : "—")
+  put("move",q ? change(q.value,q.base,false)+"    "+change(q.value,q.base,true) : "")
+  $("move").style.color=q?.color || ""
+  put("base",q ? (q.outside?"Regular close":"Previous close")+"  $"+money(q.base)+"    Day  "+change(q.price,q.close,false) : "")
+  put("status",q ? [q.saved&&"Saved",q.status,q.delayed&&"Delayed",q.stamp].filter(Boolean).join("  ·  ") : "Waiting for quote")
+  $("status").style.color=q?.saved?"#ffc568":colors[q?.status]||"#b7c7d9"
+  put("source",q ? [q.source,q.venue,q.checked&&"Checked "+stamp(q.checked)].filter(Boolean).join(" · ") : "")
+  $("save").disabled=$("add").disabled=!q
+  for (const input of $("options").querySelectorAll("input")) input.checked=!!tile[input.name]
+  draw($("sample"),tile,q)
+  chart()
+}
+
+async function place(save) {
+  const spec=JSON.stringify(tile)
+  phone.write("style."+tile.s,spec)
+  if (save) {
+    phone.write("widget."+editing,spec)
+    await publish(true)
+    schedule()
+    phone.saved(editing)
+  } else {
+    await draw($("sample"),tile,snapshot(tile))
+    const image = $("sample").toDataURL().split(",")[1]
+    if (!phone.pin(spec,image)) put("message","Hold the home screen, choose Widgets, then Ticker.")
+  }
+}
+const ranges={"1D":0,"5D":5,"1M":21,"3M":63,"1Y":252}
+const graph=$("chart")
+let cursor=-1, points=[]
+function chart(index=-1) {
+  if (index<0) points=series(tile,period)
+  const w=graph.width=Math.max(1,graph.clientWidth*2), h=graph.height=304
+  const ctx=graph.getContext("2d")
+  for (const button of $("ranges").children)
+    button.classList.toggle("current",period===ranges[button.textContent])
+  if (points.length<2) return put("point",period?"History unavailable":"Chart appears after two trades")
+  const prices=points.map(row=>row[1]), low=Math.min(...prices), high=Math.max(...prices)
+  const last=prices.length-1, color=prices[last]>=prices[0]?"#74eab6":"#ff958c"
+  const label=i=>period?points[i][0]:clock(points[i][0])
+  ctx.fillStyle="#233342"
+  for (const y of [20,138,256]) ctx.fillRect(0,y,w,2)
+  line(ctx,points,color,8,20,w-16,236,4)
+  ctx.fillStyle="#b6c5da"
+  ctx.font="24px sans-serif"
+  ctx.fillText(label(0),4,h-8)
+  ctx.textAlign="right"
+  ctx.fillText(label(last),w-4,h-8)
+  cursor=Math.min(index,last)
+  if (cursor>=0) {
+    ctx.fillRect(8+(w-16)*cursor/last,15,2,246)
+    put("point",label(cursor)+"   $"+money(prices[cursor])+"    "+change(prices[cursor],prices[0],false))
+  } else put("point","L "+money(low)+"     H "+money(high)+"     "+change(prices[last],prices[0],false))
+}
+for (const [name,value] of Object.entries(ranges)) {
+  const b=document.createElement("button")
+  b.textContent=name
+  b.onclick=()=>{ period=value; chart() }
+  $("ranges").append(b)
+}
+graph.onpointerdown=graph.onpointermove=e=>{
+  if (e.buttons) chart(Math.round((points.length-1)*e.offsetX/graph.clientWidth))
+}
+graph.onpointerup=graph.onpointercancel=()=>chart()
+graph.onkeydown=e=>{
+  if (e.key==="ArrowRight") chart(cursor+1)
+  if (e.key==="ArrowLeft") chart(cursor<0?points.length-2:Math.max(0,cursor-1))
+}
+window.onresize=()=>{if(active) chart()}
+const labels={usd:"Dollar change",regular:"Regular session only",light:"Light theme",
+  noLogo:"Hide company logo",noStatus:"Hide session icon",noTime:"Hide local time",noBase:"Hide reference price"}
+for (const [key,title] of Object.entries(labels)) {
+  const label=document.createElement("label"), box=document.createElement("input")
+  label.textContent=title
+  box.type="checkbox"
+  box.name=key
+  box.onchange=()=>{
+    tile[key]=box.checked
+    if (!editing) write("style."+tile.s,tile)
+    if (key==="noLogo" && !box.checked) load(false)
+    else render()
+  }
+  label.append(box)
+  $("options").append(label)
+}
+</script>
+</html>

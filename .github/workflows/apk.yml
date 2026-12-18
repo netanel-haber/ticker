@@ -1,0 +1,16 @@
+name: APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          path: Ticker-1.0.apk
+          archive: false
+          if-no-files-found: error
